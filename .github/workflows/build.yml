@@ -1,0 +1,117 @@
+name: Build STEP UP APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/assets app/src/main/java/com/stepup/academy
+          cp step-up.html app/src/main/assets/index.html
+          cat > settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          cat > app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.stepup.academy'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.stepup.academy'
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName '1.0'
+            }
+          }
+          X
+          cat > app/src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="STEP UP" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > app/src/main/java/com/stepup/academy/MainActivity.java <<'X'
+          package com.stepup.academy;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.webkit.JavascriptInterface;
+          import android.widget.Toast;
+          import java.io.*;
+          import org.json.JSONObject;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          public class MainActivity extends Activity {
+            private WebView w;
+            private String pending;
+            @JavascriptInterface
+            public void save(final String data) {
+              runOnUiThread(() -> { pending = data; pick(Intent.ACTION_CREATE_DOCUMENT, "application/json", 1); });
+            }
+            @JavascriptInterface
+            public void open() {
+              runOnUiThread(() -> pick(Intent.ACTION_OPEN_DOCUMENT, "*/*", 2));
+            }
+            private void pick(String action, String type, int code) {
+              Intent i = new Intent(action);
+              i.addCategory(Intent.CATEGORY_OPENABLE);
+              i.setType(type);
+              if (code == 1) i.putExtra(Intent.EXTRA_TITLE, "stepup-backup.json");
+              startActivityForResult(i, code);
+            }
+            @Override
+            protected void onActivityResult(int code, int result, Intent d) {
+              if (result != RESULT_OK || d == null || d.getData() == null) return;
+              Uri uri = d.getData();
+              try {
+                if (code == 1 && pending != null) {
+                  try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                    out.write(pending.getBytes("UTF-8"));
+                  }
+                  Toast.makeText(this, "Backup saved", Toast.LENGTH_LONG).show();
+                } else if (code == 2) {
+                  ByteArrayOutputStream all = new ByteArrayOutputStream();
+                  try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    byte[] buf = new byte[8192];
+                    for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
+                  }
+                  w.evaluateJavascript("restoreText(" + JSONObject.quote(all.toString("UTF-8")) + ")", null);
+                }
+              } catch (Exception x) {
+                Toast.makeText(this, "Backup failed: " + x.getMessage(), Toast.LENGTH_LONG).show();
+              }
+            }
+            @Override
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              w = new WebView(this);
+              w.addJavascriptInterface(this, "Android");
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              setContentView(w);
+              w.loadUrl("file:///android_asset/index.html");
+            }
+          }
+          X
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STEP-UP-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
